@@ -195,7 +195,7 @@ const MODELS = {
   },
 };
 
-const STEP_ORDER = ['sonhos','vida','meta','negocio','insumos','hora','calcular','resumo','crescer'];
+const STEP_ORDER = ['sonhos','vida','meta','negocio','insumos','hora','calcular','resumo','painel','crescer'];
 
 const EMPRESA_STEPS = ['empresa','sonhosEmp','negocio','insumos','hora','calcular','impostosEmp','resumoEmp'];
 function stepsFor(modelKey){
@@ -205,7 +205,7 @@ function stepsFor(modelKey){
 }
 
 const STEP_LABEL = {
-  regime:'CPF ou PJ', empresa:'Empresa e sócios', sonhosEmp:'Sonhos da empresa', impostosEmp:'Impostos da empresa', resumoEmp:'Resumo da empresa', sonhos:'Meus Sonhos', meta:'Minha Meta', vida:'Minha Vida', negocio:'Meu Negócio',
+  regime:'CPF ou PJ', painel:'Painel de resultados', empresa:'Empresa e sócios', sonhosEmp:'Sonhos da empresa', impostosEmp:'Impostos da empresa', resumoEmp:'Resumo da empresa', sonhos:'Meus Sonhos', meta:'Minha Meta', vida:'Minha Vida', negocio:'Meu Negócio',
   insumos:null, hora:'Minha Hora', calcular:null, resumo:'Resumo', crescer:'Rotina de Crescimento',
 };
 /* ---------------------------------------------------------------------- */
@@ -1901,7 +1901,7 @@ function renderStepper(){
 function renderStepContent(){
   const panel = el('div', {class:'panel'});
   const fn = {
-    regime: renderStepRegime, empresa: renderStepEmpresa, sonhosEmp: renderStepSonhosEmp, impostosEmp: renderStepRegime, resumoEmp: renderStepResumoEmp,
+    regime: renderStepRegime, painel: renderStepPainel, empresa: renderStepEmpresa, sonhosEmp: renderStepSonhosEmp, impostosEmp: renderStepRegime, resumoEmp: renderStepResumoEmp,
     sonhos: renderStepSonhos, meta: renderStepMeta, vida: renderStepVida, negocio: renderStepNegocio,
     insumos: renderStepInsumos, hora: renderStepHora, calcular: renderStepCalcular,
     resumo: renderStepResumo, crescer: renderStepCrescer,
@@ -3277,6 +3277,7 @@ function renderStepCalcular(panel){
     'Um cartão por ' + m.calcRowNoun + ': responda poucas perguntas e veja o preço certo na hora. Os detalhes ficam em "Mais detalhes". Os marcados "exemplo" são só ilustração — edite ou apague.');
   panel.querySelector('.panel-head').appendChild(legendRow());
   const body = el('div', {class:'panel-body'});
+  if (APP.model === 'prestador') body.appendChild(botaoImportar(() => { const y = window.scrollY; render(); requestAnimationFrame(() => window.scrollTo(0, y)); }));
   const wrap = el('div', {class:'table-wrap'});
   body.appendChild(wrap);
   panel.appendChild(body);
@@ -4524,6 +4525,406 @@ function renderStepResumoEmp(panel){
   footNav(panel, {});
 }
 
+/* ---------------------------------------------------------------------- */
+/* Plano de ação (fim do Resumo)                                           */
+/* ---------------------------------------------------------------------- */
+// Gera metas (macro) e tarefas (micro) a partir dos números. As datas contam a
+// partir do dia em que o plano foi gerado pela primeira vez (state.planoBase),
+// pra não "andarem" todo dia. O que a pessoa marca fica em state.plano.
+
+function isoHoje(){ const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+function isoMaisDias(iso, dias){ const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + dias); return d.toISOString().slice(0, 10); }
+function fmtDataBR(iso){ if (!iso) return ''; const [y, m, d] = iso.split('-'); return d + '/' + m + '/' + y; }
+function arredPreco(v){ return v >= 200 ? Math.ceil(v / 10) * 10 : Math.ceil(v / 5) * 5; }
+
+function gerarPlano(model, st, r){
+  const base = st.planoBase || isoHoje();
+  const em = (d) => isoMaisDias(base, d);
+  const macros = [];
+  const add = (macro, id, texto, dias, dica) => {
+    let m = macros.find(x => x.titulo === macro);
+    if (!m){ m = {titulo: macro, tarefas: []}; macros.push(m); }
+    m.tarefas.push({id, texto, prazo: em(dias), dica: dica || ''});
+  };
+  const rows = (r.calc && r.calc.rows) || [];
+  if (model === 'prestador'){
+    const g = calcGlobal(st);
+    const tm = taxaMaterialHora(st);
+    const comPreco = rows.filter(x => parseBR(x.cobraHoje) > 0 && x._status !== 'invalido' && x._precoParticular > 0);
+    // 1) preços
+    const abaixo = comPreco.filter(x => x._precoParticular > parseBR(x.cobraHoje) * 1.03)
+      .sort((a, b) => (b._precoParticular - parseBR(b.cobraHoje)) * parseBR(b.atend) - (a._precoParticular - parseBR(a.cobraHoje)) * parseBR(a.atend));
+    abaixo.forEach(x => {
+      const hoje = parseBR(x.cobraHoje), alvo = arredPreco(x._precoParticular), gap = alvo / hoje - 1;
+      const ganho = (alvo - hoje) * parseBR(x.atend);
+      if (gap <= .2) add('Ajustar preços', 'preco:' + x.nome, 'Reajustar ' + x.nome + ' de ' + fmtBRL(hoje) + ' para ' + fmtBRL(alvo), 15, '+' + fmtBRL(ganho) + ' por mês');
+      else {
+        const meio = arredPreco(hoje + (alvo - hoje) / 2);
+        add('Ajustar preços', 'preco1:' + x.nome, 'Reajustar ' + x.nome + ' de ' + fmtBRL(hoje) + ' para ' + fmtBRL(meio) + ' (1ª etapa)', 15, 'O aumento total é de ' + fmtNum(gap * 100, 0) + '% — em duas etapas fica mais fácil pro paciente');
+        add('Ajustar preços', 'preco2:' + x.nome, 'Completar o reajuste de ' + x.nome + ' para ' + fmtBRL(alvo), 60, '+' + fmtBRL(ganho) + ' por mês no total');
+      }
+    });
+    if (abaixo.length){
+      add('Ajustar preços', 'preco:tabela', 'Atualizar a tabela de preços da recepção e do sistema', 20);
+      add('Ajustar preços', 'preco:equipe', 'Treinar a secretária pra explicar os novos valores (e as formas de pagamento)', 20);
+    }
+    // 2) tempo
+    const pct = (x) => parseBR(x.impostos) + parseBR(x.comissao) + parseBR(x.split) + parseBR(x.cartao) + parseBR(x.margem) + (g.convenio ? Math.max(0, parseBR(x.repasse)) : 0);
+    comPreco.filter(x => x._precoParticular > parseBR(x.cobraHoje) * 1.03).forEach(x => {
+      const S = nSessoes(x), E = parseBR(x.outros);
+      const matAuto = x.matModo !== 'valor' && !(g.terceiros && g.materialClinica);
+      const porHora = r.custoHora + (matAuto ? tm : 0);
+      const sobra = parseBR(x.cobraHoje) * (1 - pct(x)) - E - (matAuto ? 0 : parseBR(x.insumos));
+      if (porHora <= 0 || sobra <= 0) return;
+      const durAlvo = sobra / porHora / S;       // horas por sessão
+      const dur = parseBR(x.dur);
+      if (durAlvo < dur * .95 && durAlvo >= dur * .6){
+        add('Melhorar o tempo dos procedimentos', 'tempo:' + x.nome, 'Reduzir ' + x.nome + ' de ' + fmtNum(dur * 60, 0) + ' para ' + fmtNum(Math.floor(durAlvo * 60), 0) + ' min' + (S > 1 ? ' por sessão' : ''), 45,
+          'Com esse tempo, o preço de hoje já se paga. Dá pra combinar: um pouco de reajuste + um pouco de tempo');
+      }
+    });
+    const maisHoras = rows.filter(x => parseBR(x.atend) > 0).sort((a, b) => b._horasTotais - a._horasTotais)[0];
+    if (maisHoras){
+      add('Melhorar o tempo dos procedimentos', 'tempo:cronometrar', 'Cronometrar 5 atendimentos de ' + maisHoras.nome + ' (é o que mais ocupa a sua agenda)', 7);
+      add('Melhorar o tempo dos procedimentos', 'tempo:kits', 'Montar kits / bandejas prontos por procedimento', 30);
+      add('Melhorar o tempo dos procedimentos', 'tempo:aux', 'Auxiliar prepara a sala antes e finaliza depois do atendimento', 30);
+    }
+    // 3) agenda
+    const livres = r.horasDisponiveis * .85 - r.horasAtendidas;
+    if (r.horasDisponiveis > 0 && livres > 2){
+      const melhor = rows.filter(x => x._horasTotais > 0 && x._status !== 'invalido').map(x => ({x, porHora: lucroHoraHoje(x, g)})).sort((a, b) => b.porHora - a.porHora)[0];
+      if (melhor){
+        const n = Math.floor(livres / (parseBR(melhor.x.dur) * nSessoes(melhor.x)));
+        if (n > 0) add('Preencher a agenda', 'agenda:melhor', 'Encaixar mais ' + n + ' × ' + melhor.x.nome + ' por mês', 30, 'É o que mais deixa lucro por hora: ' + fmtBRL(melhor.porHora) + '/h. Hoje sobram ~' + fmtNum(livres, 0) + ' h livres no mês');
+      }
+      add('Preencher a agenda', 'agenda:abertos', 'Ligar pra pacientes com orçamento ou tratamento em aberto', 14);
+      add('Preencher a agenda', 'agenda:confirma', 'Confirmar todas as consultas na véspera (reduz faltas)', 7);
+    }
+    // 4) custos fixos
+    const neg = negocioFlat('prestador').map((it, i) => ({label: it.label, v: parseBR((st.negocio || [])[i])})).filter(x => x.v > 0).sort((a, b) => b.v - a.v).slice(0, 3);
+    if (r.receita > 0 && r.custoFixoNegocio / r.receita > .3){
+      neg.forEach(x => add('Revisar custos fixos', 'custo:' + x.label, 'Revisar "' + x.label + '" (' + fmtBRL(x.v) + '/mês) — pedir 2 orçamentos', 30));
+    }
+  } else {
+    const comPreco = rows.filter(x => parseBR(x.cobraHoje) > 0 && (x._preco || 0) > parseBR(x.cobraHoje) * 1.03);
+    comPreco.forEach(x => add('Ajustar preços', 'preco:' + x.nome, 'Reajustar ' + x.nome + ' de ' + fmtBRL(parseBR(x.cobraHoje)) + ' para ' + fmtBRL(arredPreco(x._preco)), 15));
+  }
+  // 5) impostos
+  const g2 = st.regime;
+  if (!st._empresa){
+    if (!g2 || !g2.tipo) add('Impostos', 'imp:comparar', 'Comparar CPF x PJ no Precifica e levar o resultado ao contador', 30);
+    else {
+      const R = calcRegime(model, st);
+      if (g2.tipo === 'pj' && R.pj.kind !== 'presumido' && g2.anexo === 'fatorR' && R.pj.anexo === 'V')
+        add('Impostos', 'imp:fatorr', 'Falar com o contador sobre o Fator R (pró-labore de ' + fmtBRL(Math.max(R.pj.plMinFatorR, TAX2026.salMin)) + ' pra ir ao Anexo III)', 30);
+      if (g2.tipo === 'pj' && R.pj.kind === 'presumido') add('Impostos', 'imp:cbs', 'Confirmar com o contador se os seus serviços têm a redução de 60% da CBS em 2027', 20);
+    }
+  }
+  // 6) acompanhamento
+  if (!r.bateMeta) add('Acompanhar a meta', 'meta:gap', 'Faltam ' + fmtBRL(r.diff) + ' por mês pra bater a meta — rever este plano com os números reais', 30);
+  add('Acompanhar a meta', 'meta:fechamento', 'Fechamento do mês: comparar o real com o planejado (Painel de resultados)', 30);
+  return macros;
+}
+
+function renderPlanoAcao(model, st, r){
+  if (!st.planoBase){ st.planoBase = isoHoje(); persist(); }
+  st.plano = st.plano || {};
+  const macros = gerarPlano(model, st, r);
+  const box = el('div', {class:'plano'});
+  const head = el('div', {class:'plano-head'});
+  head.appendChild(el('div', {}, [el('h3', {class:'disp', style:'margin:0;'}, ['🗺️ Seu plano de ação']),
+    el('p', {class:'help', style:'margin:4px 0 0;'}, ['Tarefas práticas geradas a partir dos seus números. Marque o que for fazendo e ajuste as datas se precisar.'])]));
+  const tot = macros.reduce((s, m) => s + m.tarefas.length, 0);
+  const feitas = macros.reduce((s, m) => s + m.tarefas.filter(t => st.plano[t.id] && st.plano[t.id].feito).length, 0);
+  head.appendChild(el('div', {class:'plano-prog'}, [el('b', {id:'plano-prog'}, [feitas + ' de ' + tot]), el('span', {class:'help', style:'margin:0;'}, [' concluídas'])]));
+  box.appendChild(head);
+  if (!tot){ box.appendChild(el('p', {class:'help'}, ['Preencha "Quanto você cobra hoje" nos procedimentos pra gerar o plano.'])); return box; }
+  const upd = () => {
+    const f = macros.reduce((s, m) => s + m.tarefas.filter(t => st.plano[t.id] && st.plano[t.id].feito).length, 0);
+    const e = document.getElementById('plano-prog'); if (e) e.textContent = f + ' de ' + tot;
+  };
+  macros.forEach((m, mi) => {
+    const sec = el('div', {class:'plano-macro'});
+    sec.appendChild(el('div', {class:'plano-mt'}, [(mi + 1) + '. ' + m.titulo]));
+    m.tarefas.forEach(t => {
+      const s0 = st.plano[t.id] || {};
+      const row = el('div', {class:'plano-row' + (s0.feito ? ' ok' : '')});
+      const chk = el('input', {type:'checkbox'}); chk.checked = !!s0.feito;
+      chk.addEventListener('change', () => { st.plano[t.id] = Object.assign({}, st.plano[t.id], {feito: chk.checked}); row.classList.toggle('ok', chk.checked); persist(); upd(); });
+      const data = el('input', {type:'date', class:'inp plano-data', value: s0.prazo || t.prazo});
+      data.addEventListener('change', () => { st.plano[t.id] = Object.assign({}, st.plano[t.id], {prazo: data.value}); persist(); });
+      row.appendChild(el('label', {class:'plano-txt'}, [chk, el('span', {}, [t.texto, t.dica ? el('small', {}, [t.dica]) : null])]));
+      row.appendChild(data);
+      sec.appendChild(row);
+    });
+    box.appendChild(sec);
+  });
+  const baixar = el('button', {type:'button', class:'btn btn-secondary btn-sm'}, ['⬇ Baixar plano (Excel)']);
+  baixar.addEventListener('click', () => {
+    const linhas = [['Meta (macro)', 'Tarefa (micro)', 'Prazo', 'Situação', 'Observação']];
+    macros.forEach(m => m.tarefas.forEach(t => { const s0 = st.plano[t.id] || {}; linhas.push([m.titulo, t.texto, fmtDataBR(s0.prazo || t.prazo), s0.feito ? 'Concluída' : 'A fazer', t.dica]); }));
+    const csv = linhas.map(l => l.map(c => '"' + String(c || '').replace(/"/g, '""') + '"').join(';')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + csv], {type:'text/csv;charset=utf-8'}));
+    a.download = 'plano-de-acao-precifica.csv'; a.click();
+  });
+  box.appendChild(el('div', {style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;'}, [baixar,
+    el('button', {type:'button', class:'btn btn-secondary btn-sm', onclick:()=>goStep('painel')}, ['📊 Ver o painel de resultados'])]));
+  return box;
+}
+function planoProgresso(model, st, r){
+  const macros = gerarPlano(model, st, r);
+  const tot = macros.reduce((s, m) => s + m.tarefas.length, 0);
+  const f = macros.reduce((s, m) => s + m.tarefas.filter(t => st.plano && st.plano[t.id] && st.plano[t.id].feito).length, 0);
+  return {tot, f};
+}
+
+/* ---------------------------------------------------------------------- */
+/* Importar dados do sistema de gestão                                     */
+/* ---------------------------------------------------------------------- */
+// Formato (JSON) documentado em INTEGRACAO.md. Também aceita CSV de procedimentos:
+// nome;quantidade_mes;duracao_min;preco_atual;sessoes;laboratorio
+
+const normTxt = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+function lerCSVProcedimentos(txt){
+  const linhas = txt.replace(/\r/g, '').split('\n').filter(l => l.trim());
+  if (linhas.length < 2) return [];
+  const sep = (linhas[0].match(/;/g) || []).length >= (linhas[0].match(/,/g) || []).length ? ';' : ',';
+  const cab = linhas[0].split(sep).map(normTxt);
+  const col = (...nomes) => cab.findIndex(c => nomes.some(n => c.includes(n)));
+  const iN = col('nome', 'procedimento'), iQ = col('quantidade', 'qtd', 'atend'), iD = col('duracao', 'tempo', 'min'), iP = col('preco', 'valor'), iS = col('sess'), iL = col('lab');
+  return linhas.slice(1).map(l => {
+    const c = l.split(sep).map(x => x.replace(/^"|"$/g, '').trim());
+    return {nome: c[iN], quantidadeMes: iQ >= 0 ? c[iQ] : 0, duracaoMin: iD >= 0 ? c[iD] : 0, precoAtual: iP >= 0 ? c[iP] : 0, sessoes: iS >= 0 ? c[iS] : 1, custoLaboratorio: iL >= 0 ? c[iL] : 0};
+  }).filter(x => x.nome);
+}
+function aplicarImportacao(st, model, dados){
+  const res = {novos: 0, atualizados: 0, custos: 0, naoAchados: [], agenda: false, real: false};
+  const procs = Array.isArray(dados.procedimentos) ? dados.procedimentos : [];
+  if (procs.length && model === 'prestador'){
+    const exemplos = new Set((CALC_EXAMPLES.prestador || []).map(x => normTxt(x.nome)));
+    st.calcular = (st.calcular || []).filter(x => !(exemplos.has(normTxt(x.nome)) && !parseBR(x.cobraHoje)));
+    const g = calcGlobal(st);
+    procs.forEach(p => {
+      const nome = String(p.nome || '').trim(); if (!nome) return;
+      let row = st.calcular.find(x => normTxt(x.nome) === normTxt(nome));
+      if (!row){ row = {nome, atend:0, dur:1, insumos:0, outros:0, impostos:g.impostos, repasse:0, comissao:g.comissao, cartao:g.cartao, margem:g.margem, usaPadrao:true, matModo:'auto', cobraHoje:0, tipo:'unico', sessoes:1}; st.calcular.push(row); res.novos++; }
+      else res.atualizados++;
+      if (p.quantidadeMes != null) row.atend = parseBR(p.quantidadeMes);
+      if (p.duracaoMin != null && parseBR(p.duracaoMin) > 0) row.dur = parseBR(p.duracaoMin) / 60;
+      if (p.precoAtual != null) row.cobraHoje = parseBR(p.precoAtual);
+      if (p.custoLaboratorio != null) row.outros = parseBR(p.custoLaboratorio);
+      const ses = parseBR(p.sessoes);
+      if (p.tipo === 'mensal') row.tipo = 'mensal';
+      else if (ses > 1){ row.tipo = 'sessoes'; row.sessoes = ses; }
+    });
+  }
+  const custos = Array.isArray(dados.custosFixos) ? dados.custosFixos : [];
+  if (custos.length){
+    const labels = negocioFlat(model).map(it => it.label);
+    const al = NEGOCIO_ALIASES[model] || {};
+    custos.forEach(c => {
+      const nome = al[c.item] || c.item;
+      const i = labels.findIndex(l => normTxt(l) === normTxt(nome));
+      if (i >= 0){ st.negocio[i] = parseBR(c.valorMensal); res.custos++; }
+      else res.naoAchados.push(c.item + ' (' + fmtBRL(parseBR(c.valorMensal)) + ')');
+    });
+  }
+  if (dados.materialMensal != null && model === 'prestador'){ st.materialMensal = parseBR(dados.materialMensal); }
+  const ag = dados.agenda || {};
+  if (st.hora && (ag.diasPorSemana != null || ag.horasPorDia != null || ag.ocupacao != null)){
+    if (ag.diasPorSemana != null) st.hora.diasUteis = parseBR(ag.diasPorSemana);
+    if (ag.horasPorDia != null) st.hora.horasDia = parseBR(ag.horasPorDia);
+    if (ag.ocupacao != null){ const o = parseBR(ag.ocupacao); st.hora.taxaOcupacao = o > 1 ? o / 100 : o; }
+    res.agenda = true;
+  }
+  const real = dados.realizado || null;
+  if (real && (real.faturamento != null)){
+    st.realizado = st.realizado || [];
+    const per = String(real.periodo || isoHoje().slice(0, 7));
+    st.realizado = st.realizado.filter(x => x.periodo !== per);
+    st.realizado.push({periodo: per, faturamento: parseBR(real.faturamento), atendimentos: parseBR(real.atendimentos), despesas: parseBR(real.despesas)});
+    st.realizado.sort((a, b) => a.periodo < b.periodo ? -1 : 1);
+    st.realizado = st.realizado.slice(-12);
+    res.real = true;
+  }
+  return res;
+}
+const EXEMPLO_IMPORTACAO = {
+  versao: 1, origem: 'Sistema de gestão i Jorn', geradoEm: '2026-12-01',
+  procedimentos: [
+    {nome:'Avaliação / consulta inicial', quantidadeMes:30, duracaoMin:45, precoAtual:150},
+    {nome:'Restauração em resina', quantidadeMes:40, duracaoMin:60, precoAtual:250},
+    {nome:'Tratamento de canal (completo)', quantidadeMes:6, duracaoMin:90, sessoes:2, precoAtual:900},
+    {nome:'Coroa / prótese fixa (por dente)', quantidadeMes:4, duracaoMin:60, sessoes:3, precoAtual:1500, custoLaboratorio:450},
+    {nome:'Manutenção ortodôntica (mensalidade)', tipo:'mensal', quantidadeMes:50, duracaoMin:30, precoAtual:180},
+  ],
+  custosFixos: [
+    {item:'Aluguel de sala / consultório / clínica', valorMensal:3500},
+    {item:'Secretária / recepcionista (salário + encargos)', valorMensal:3200},
+    {item:'Contador', valorMensal:600},
+  ],
+  materialMensal: 2500,
+  agenda: {diasPorSemana:5, horasPorDia:8, ocupacao:0.75},
+  realizado: {periodo:'2026-11', faturamento:42000, atendimentos:180, despesas:21000},
+};
+function botaoImportar(onDone){
+  const wrap = el('div', {class:'imp-box'});
+  const inp = el('input', {type:'file', accept:'.json,.csv,application/json,text/csv', style:'display:none;'});
+  const msg = el('div', {class:'help', style:'margin:6px 0 0;'}, ['']);
+  inp.addEventListener('change', async () => {
+    const f = inp.files && inp.files[0]; if (!f) return;
+    try{
+      const txt = await f.text();
+      const dados = /\.csv$/i.test(f.name) ? {procedimentos: lerCSVProcedimentos(txt)} : JSON.parse(txt);
+      const res = aplicarImportacao(APP.state, APP.model, dados);
+      persist();
+      const partes = [];
+      if (res.novos || res.atualizados) partes.push((res.novos + res.atualizados) + ' procedimentos (' + res.novos + ' novos)');
+      if (res.custos) partes.push(res.custos + ' custos fixos');
+      if (res.agenda) partes.push('agenda');
+      if (res.real) partes.push('números reais do mês');
+      APP.importMsg = '✓ Importado: ' + (partes.join(', ') || 'nada reconhecido no arquivo') + '.' + (res.naoAchados.length ? ' Não reconheci estes custos (coloque à mão em Meu Negócio): ' + res.naoAchados.join('; ') + '.' : '');
+      onDone && onDone();
+    }catch(e){ console.warn(e); msg.textContent = 'Não consegui ler esse arquivo. Ele precisa ser o .json exportado pelo sistema ou um .csv de procedimentos.'; }
+    inp.value = '';
+  });
+  const modelo = el('button', {type:'button', class:'auth-link', style:'padding:0;font-size:13px;'}, ['baixar arquivo de exemplo']);
+  modelo.addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(EXEMPLO_IMPORTACAO, null, 2)], {type:'application/json'}));
+    a.download = 'exemplo-importacao-precifica.json'; a.click();
+  });
+  wrap.appendChild(el('div', {style:'display:flex;gap:10px;align-items:center;flex-wrap:wrap;'}, [
+    el('button', {type:'button', class:'btn btn-secondary btn-sm', onclick:()=>inp.click()}, ['📥 Importar do sistema de gestão']),
+    el('span', {class:'help', style:'margin:0;'}, ['Traz procedimentos, custos, agenda e o faturamento real do mês · ', modelo])]));
+  wrap.appendChild(inp);
+  if (APP.importMsg){ msg.textContent = APP.importMsg; APP.importMsg = ''; }
+  wrap.appendChild(msg);
+  return wrap;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Painel de resultados (dashboard de saída)                               */
+/* ---------------------------------------------------------------------- */
+
+// Lucro por hora de um procedimento cobrando o preço de HOJE (ou o justo, se não informou).
+function lucroHoraHoje(x, g){
+  const horas = parseBR(x.dur) * nSessoes(x);
+  if (!(horas > 0)) return 0;
+  const hoje = parseBR(x.cobraHoje);
+  if (!(hoje > 0)) return safeDiv(x._liquido, horas);
+  const desc = parseBR(x.impostos) + parseBR(x.cartao) + parseBR(x.comissao) + parseBR(x.split) + (g.convenio ? Math.max(0, parseBR(x.repasse)) : 0);
+  return (hoje * (1 - desc) - x._custoDireto) / horas;
+}
+function barrasH(itens, opts){
+  // itens: [{label, a, b?}] — barras horizontais em SVG (a = principal, b = comparação)
+  opts = opts || {};
+  const max = Math.max(1, ...itens.map(i => Math.max(i.a || 0, i.b || 0)));
+  const lin = opts.duplo ? 30 : 22, w = 100;
+  const box = el('div', {class:'dash-bars'});
+  itens.forEach(i => {
+    const row = el('div', {class:'dash-bar-row'});
+    row.appendChild(el('div', {class:'dash-bar-lbl', title:i.label}, [i.label]));
+    const trilho = el('div', {class:'dash-bar-trk'});
+    const pa = Math.max(0, (i.a || 0) / max * w);
+    trilho.appendChild(el('div', {class:'dash-bar ' + (opts.clsA || 'a'), style:'width:' + pa + '%;'}, []));
+    if (opts.duplo){ const pb = Math.max(0, (i.b || 0) / max * w); trilho.appendChild(el('div', {class:'dash-bar ' + (opts.clsB || 'b'), style:'width:' + pb + '%;'})); }
+    row.appendChild(trilho);
+    row.appendChild(el('div', {class:'dash-bar-val mono'}, [opts.fmt ? opts.fmt(i) : fmtBRL(i.a)]));
+    box.appendChild(row);
+  });
+  return box;
+}
+function cardDash(titulo, conteudo, sub){
+  return el('div', {class:'dash-card'}, [el('div', {class:'dash-ct'}, [titulo]), sub ? el('div', {class:'help', style:'margin:0 0 8px;'}, [sub]) : null, conteudo]);
+}
+function kpi(label, valor, sub, cls){
+  return el('div', {class:'dash-kpi' + (cls ? ' ' + cls : '')}, [el('div', {class:'dash-kl'}, [label]), el('div', {class:'dash-kv mono'}, [valor]), sub ? el('div', {class:'dash-ks'}, [sub]) : null]);
+}
+
+function renderStepPainel(panel){
+  const model = APP.model, st = APP.state;
+  const r = computeResumo(model, st);
+  panelHead(panel, '📊 Resultado', 'Painel de resultados', 'O seu negócio numa tela: onde você está, onde o dinheiro vai e o que fazer primeiro.');
+  const body = el('div', {class:'panel-body'});
+  body.appendChild(botaoImportar(() => { const y = window.scrollY; render(); requestAnimationFrame(() => window.scrollTo(0, y)); }));
+  const rows = (r.calc && r.calc.rows) || [];
+  const prog = planoProgresso(model, st, r);
+  const pctMeta = safeDiv(r.liquido, r.meta);
+
+  // ---- KPIs ----
+  const k = el('div', {class:'dash-kpis'});
+  let receitaHoje = r.receita;
+  if (model === 'prestador') receitaHoje = rows.reduce((s, x) => s + (parseBR(x.cobraHoje) > 0 ? parseBR(x.cobraHoje) : x._precoParticular) * parseBR(x.atend), 0);
+  k.appendChild(kpi('Faturamento com preço justo', fmtBRL(r.receita), model === 'prestador' ? 'hoje: ' + fmtBRL(receitaHoje) : ''));
+  k.appendChild(kpi('Lucro projetado', fmtBRL(r.liquido), 'meta: ' + fmtBRL(r.meta), r.bateMeta ? 'ok' : 'falta'));
+  k.appendChild(kpi('Dinheiro deixado na mesa', fmtBRL(r.perdaMensal || 0), 'por mês, cobrando abaixo do justo', (r.perdaMensal || 0) > 0 ? 'falta' : 'ok'));
+  if (model === 'prestador'){
+    k.appendChild(kpi('Ocupação da agenda', fmtPct(r.ocupacaoReal), fmtNum(r.horasAtendidas, 0) + ' de ' + fmtNum(r.horasDisponiveis, 0) + ' h'));
+    k.appendChild(kpi('Custo da sua hora', fmtBRL(r.custoHora), 'só a estrutura'));
+    const atend = rows.reduce((s, x) => s + parseBR(x.atend), 0);
+    k.appendChild(kpi('Ticket médio', fmtBRL(safeDiv(r.receita, atend)), fmtNum(atend, 0) + ' atendimentos/mês'));
+  }
+  k.appendChild(kpi('Plano de ação', prog.f + ' de ' + prog.tot, 'tarefas concluídas', prog.tot && prog.f === prog.tot ? 'ok' : ''));
+  body.appendChild(k);
+
+  // ---- meta ----
+  const barra = el('div', {class:'dash-meta'});
+  const pm = Math.max(0, Math.min(1, pctMeta));
+  barra.appendChild(el('div', {class:'dash-meta-top'}, [el('b', {}, ['Caminho até a meta']), el('span', {class:'mono'}, [fmtNum(pctMeta * 100, 0) + '%'])]));
+  barra.appendChild(el('div', {class:'dash-meta-trk'}, [el('div', {class:'dash-meta-fill' + (r.bateMeta ? ' ok' : ''), style:'width:' + (pm * 100) + '%;'})]));
+  barra.appendChild(el('div', {class:'help', style:'margin:6px 0 0;'}, [r.bateMeta ? '✅ Com os preços justos, o lucro passa a meta.' : 'Faltam ' + fmtBRL(r.diff) + ' por mês. O plano de ação mostra de onde tirar.']));
+  body.appendChild(barra);
+
+  const grid = el('div', {class:'dash-grid'});
+  if (model === 'prestador' && rows.length){
+    // preço hoje x justo
+    const cmp = rows.filter(x => x._precoParticular > 0).map(x => ({label: x.nome, a: x._precoParticular, b: parseBR(x.cobraHoje)})).sort((a, b) => b.a - a.a).slice(0, 10);
+    grid.appendChild(cardDash('Preço justo x preço de hoje', barrasH(cmp, {duplo:true, fmt:(i) => (i.b ? 'hoje ' + fmtBRL(i.b) + ' · ' : '') + 'justo ' + fmtBRL(i.a)}),
+      el('span', {}, [el('i', {class:'dash-dot a'}), ' justo  ', el('i', {class:'dash-dot b'}), ' hoje'])));
+    // para onde vai cada R$ 100
+    let tempo = 0, mat = 0, imp = 0, taxas = 0, lucro = 0, tot = 0;
+    rows.forEach(x => {
+      const B = parseBR(x.atend), M = x._precoParticular; if (!(B > 0 && M > 0)) return;
+      tot += M * B; tempo += x._custoTempo * B; mat += (parseBR(x.insumos) + parseBR(x.outros)) * B;
+      imp += M * parseBR(x.impostos) * B; taxas += M * (parseBR(x.cartao) + parseBR(x.comissao) + parseBR(x.split) + Math.max(0, parseBR(x.repasse))) * B; lucro += x._liquido * B;
+    });
+    if (tot > 0){
+      const partes = [['Estrutura (custo da hora)', tempo, 'p1'], ['Material e laboratório', mat, 'p2'], ['Impostos', imp, 'p3'], ['Cartão, comissão, repasses', taxas, 'p4'], ['Lucro', lucro, 'p5']];
+      const pilha = el('div', {class:'dash-stack'});
+      partes.forEach(p => { const v = Math.max(0, p[1] / tot * 100); if (v > 0.5) pilha.appendChild(el('div', {class:'dash-seg ' + p[2], style:'width:' + v + '%;', title:p[0]}, [v >= 7 ? fmtNum(v, 0) : ''])); });
+      const leg = el('div', {class:'dash-leg'});
+      partes.forEach(p => leg.appendChild(el('div', {}, [el('i', {class:'dash-dot ' + p[2]}), p[0] + ': ', el('b', {class:'mono'}, ['R$ ' + fmtNum(Math.max(0, p[1] / tot * 100), 0)])])));
+      grid.appendChild(cardDash('Para onde vão cada R$ 100 cobrados', el('div', {}, [pilha, leg]), 'Com os preços justos'));
+    }
+    // lucro por hora
+    const gg = calcGlobal(st);
+    const ph = rows.filter(x => parseBR(x.dur) > 0 && x._status !== 'invalido' && x._precoParticular > 0)
+      .map(x => ({label: x.nome, a: lucroHoraHoje(x, gg)})).sort((a, b) => b.a - a.a).slice(0, 10);
+    grid.appendChild(cardDash('Lucro por hora com o preço de hoje', barrasH(ph, {clsA:'c', fmt:(i) => (i.a < 0 ? '⚠ ' : '') + fmtBRL(i.a) + '/h'}),
+      'Os de cima merecem mais espaço na agenda. Valor negativo = você paga pra fazer'));
+    // agenda
+    grid.appendChild(cardDash('Agenda do mês', barrasH([{label:'Disponível', a:r.horasDisponiveis}, {label:'Atendida (planejado)', a:r.horasAtendidas}], {clsA:'d', fmt:(i) => fmtNum(i.a, 0) + ' h'})));
+  }
+  // real x planejado
+  const real = st.realizado || [];
+  if (real.length){
+    const itens = real.slice(-6).map(x => ({label: x.periodo.split('-').reverse().join('/'), a: r.receita, b: x.faturamento}));
+    grid.appendChild(cardDash('Real x planejado (faturamento)', barrasH(itens, {duplo:true, clsA:'a', clsB:'r', fmt:(i) => fmtBRL(i.b) + ' de ' + fmtBRL(i.a)}),
+      el('span', {}, [el('i', {class:'dash-dot a'}), ' planejado  ', el('i', {class:'dash-dot r'}), ' real (vindo do sistema)'])));
+  } else {
+    grid.appendChild(cardDash('Real x planejado', el('p', {class:'help', style:'margin:0;'}, ['Importe os números do sistema de gestão (botão acima) pra comparar o que aconteceu no mês com o que foi planejado.'])));
+  }
+  body.appendChild(grid);
+  body.appendChild(el('div', {style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;'}, [
+    el('button', {type:'button', class:'btn btn-secondary btn-sm', onclick:()=>goStep('resumo')}, ['🗺️ Ver plano de ação']),
+    el('button', {type:'button', class:'btn btn-secondary btn-sm', onclick:()=>window.print()}, ['🖨 Imprimir / salvar PDF']),
+  ]));
+  panel.appendChild(body);
+  footNav(panel, {});
+}
+
 // Quadro do Resumo: CPF/PJ escolhido e, em sociedade, quanto cada sócio leva.
 function resumoRegime(model, st, r){
   const g = st.regime || {};
@@ -4618,6 +5019,7 @@ function renderStepResumo(panel){
     el('label', {style:'color:var(--ink-faint);'}, ['🎯 Meta mensal sugerida pelos seus sonhos (etapa 1)']),
     el('span', {class:'mono', style:'font-weight:700;'}, [fmtBRL(r.metaSonhos)]),
   ]));
+  body.appendChild(renderPlanoAcao(model, APP.state, r));
 
   panel.appendChild(body);
   footNav(panel, {});
