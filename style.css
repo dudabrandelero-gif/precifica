@@ -612,3 +612,16 @@
   .home-emp{ padding:16px; }
   .emp-nota{ margin:0 16px 8px; }
 }
+
+/* ---- CPF x PJ com Lucro Presumido / híbrido (2027) ---- */
+.reg-n3 .reg-cl{ grid-template-columns:1fr repeat(3, 110px); }
+.reg-n4 .reg-cl{ grid-template-columns:1fr repeat(4, 100px); }
+.reg-reforma{ margin:4px 0 14px; }
+@media (max-width:640px){
+  .reg-n3, .reg-n4{ overflow-x:auto; -webkit-overflow-scrolling:touch; }
+  .reg-n3 .reg-cl{ grid-template-columns:120px repeat(3, 104px); min-width:460px; font-size:12px; }
+  .reg-n4 .reg-cl{ grid-template-columns:120px repeat(4, 104px); min-width:560px; font-size:12px; }
+  .reg-n3 .reg-cl b, .reg-n4 .reg-cl b{ white-space:nowrap; }
+}
+.reg-swipe{ display:none; margin:8px 0 -6px; }
+@media (max-width:640px){ .reg-swipe{ display:block; } }

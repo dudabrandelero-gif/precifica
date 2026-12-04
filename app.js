@@ -822,9 +822,28 @@ const ANEXOS = [
   {key:'I', label:'Anexo I (comércio / revenda)'},
   {key:'II', label:'Anexo II (indústria / fabricação)'},
 ];
+// Reforma tributária (LC 214/2025). Em 2027 a CBS substitui PIS e Cofins; o IBS
+// entra simbólico (0,1%, descontado da própria CBS) até 2028. A alíquota da CBS de
+// 2027 ainda pode mudar até 15/12/2026 — por isso ela é editável na tela.
+const REFORMA = {
+  cbs2027: .113,          // alíquota de referência anunciada pela Receita (nov/2026), só para 2027
+  reducaoSaude: .60,      // serviços de saúde listados no Anexo III da LC 214 (depende do código NBS)
+  pisCofinsPres: .0365,   // PIS 0,65% + Cofins 3% (Lucro Presumido, cumulativo) — até 2026
+  presuncaoServ: .32,     // base presumida de IRPJ/CSLL para serviços
+  adicionalIRPJ: 20000,   // adicional de 10% do IRPJ sobre a base acima de R$ 20 mil/mês
+  // Parte do DAS que é PIS + Cofins (some do DAS no Simples híbrido). Média das faixas.
+  sharePisCofins: {I:.155, II:.15, III:.156, V:.172},
+};
+const PJ_REGIMES = [
+  {key:'simples', label:'Simples Nacional', help:'O mais comum pra clínica pequena e média. Um imposto só (DAS).'},
+  {key:'hibrido', label:'Simples híbrido (2027)', help:'Fica no Simples, mas paga CBS e IBS por fora do DAS. Só costuma valer pra quem vende pra outras empresas.'},
+  {key:'presumido', label:'Lucro Presumido', help:'IRPJ, CSLL, ISS e PIS/Cofins (em 2027, CBS) separados. Comum em clínica com faturamento maior.'},
+];
+function anoPadrao(){ const d = new Date(); return (d.getFullYear() > 2026 || d.getMonth() >= 9) ? 2027 : 2026; }
 function anexoPadrao(modelKey){ return modelKey === 'produto' ? 'I' : (modelKey === 'conhecimento' ? 'III' : 'fatorR'); }
 function defaultRegime(modelKey){
   return {tipo:null, anexo:anexoPadrao(modelKey), fat:null, despesas:null, folha:null, issCPF:0, contabPJ:0,
+    ano:anoPadrao(), pjRegime:'simples', saude60:false, cbsAliq:REFORMA.cbs2027, issPJ:.03,
     socios:[{eu:true, nome:'Você', pct:1, pl:TAX2026.salMin}]};
 }
 function normalizeRegime(r, modelKey, empresa){
@@ -877,30 +896,57 @@ function calcRegime(modelKey, state){
   const issCPF = parseBR(g.issCPF);
   const totCPF = inssCPF + irCPF + issCPF;
   const cpf = {inss: inssCPF, ir: irCPF, iss: issCPF, total: totCPF, pct: safeDiv(totCPF, fat), sobra: fat - despesas - totCPF};
-  // --- PJ (Simples Nacional) ---
+  // --- PJ: Simples Nacional, Simples híbrido ou Lucro Presumido ---
   const socios = g.socios;
   const somaPl = socios.reduce((s, x) => s + parseBR(x.pl), 0);
   const fatorR = safeDiv(somaPl + folha, fat);
   const anexo = g.anexo === 'fatorR' ? (fatorR >= .28 ? 'III' : 'V') : g.anexo;
   const al = simplesAliquota(anexo, fat * 12);
-  const das = fat * al.efetiva;
   const contab = parseBR(g.contabPJ);
   const reservaSonhos = state._empresa ? sumSonhosEmp(state) : 0;
-  const pool = fat - despesas - das - contab - somaPl - reservaSonhos;
-  const ss = socios.map(x => {
-    const pl = parseBR(x.pl), pct = parseBR(x.pct);
-    const inss = .11 * Math.min(pl, TAX2026.teto);
-    const ir = irMensal(pl, inss);
-    const div = Math.max(0, pool) * pct;
-    const ret = div > TAX2026.divLimite ? div * TAX2026.divAliq : 0;
-    return {nome: x.eu ? (x.nome || 'Você') : (x.nome || 'Sócio'), eu: !!x.eu, pct, pl, inss, ir, div, ret, leva: pl - inss - ir + div - ret};
-  });
-  const totPJ = das + ss.reduce((s, x) => s + x.inss + x.ir + x.ret, 0);
-  const pj = {anexo, fatorR, aliquota: al.efetiva, nominal: al.nominal, faixa: al.faixa, acimaLimite: al.acima, das, contab, pool, somaPl,
-    socios: ss, total: totPJ, pct: safeDiv(totPJ, fat), sobra: ss.reduce((s, x) => s + x.leva, 0),
-    plMinFatorR: Math.max(0, .28 * fat - folha)};
+  const ano = parseInt(g.ano, 10) || anoPadrao();
+  const red = g.saude60 ? REFORMA.reducaoSaude : 0;
+  const cbsAliq = ano >= 2027 ? parseBR(g.cbsAliq) * (1 - red) : 0;
+  function montaPJ(kind){
+    const linhas = [];
+    let empresa = 0;
+    if (kind === 'presumido'){
+      const base = fat * REFORMA.presuncaoServ;
+      const irpj = base * .15 + Math.max(0, base - REFORMA.adicionalIRPJ) * .10;
+      const csll = base * .09;
+      const iss = fat * parseBR(g.issPJ);
+      const pc = ano >= 2027 ? fat * cbsAliq : fat * REFORMA.pisCofinsPres;
+      const cpp = .20 * somaPl;
+      linhas.push(['IRPJ + CSLL', irpj + csll], ['ISS', iss], [ano >= 2027 ? 'CBS (no lugar de PIS/Cofins)' : 'PIS + Cofins', pc], ['INSS da empresa sobre pró-labore (20%)', cpp]);
+      empresa = irpj + csll + iss + pc + cpp;
+    } else {
+      let das = fat * al.efetiva;
+      let cbs = 0;
+      if (kind === 'hibrido' && ano >= 2027){ das *= 1 - (REFORMA.sharePisCofins[anexo] || .155); cbs = fat * cbsAliq; }
+      linhas.push(['DAS (Anexo ' + anexo + ')', das]);
+      if (cbs) linhas.push(['CBS + IBS por fora do DAS', cbs]);
+      empresa = das + cbs;
+    }
+    const pool = fat - despesas - empresa - contab - somaPl - reservaSonhos;
+    const ss = socios.map(x => {
+      const pl = parseBR(x.pl), pct = parseBR(x.pct);
+      const inss = .11 * Math.min(pl, TAX2026.teto);
+      const ir = irMensal(pl, inss);
+      const div = Math.max(0, pool) * pct;
+      const ret = div > TAX2026.divLimite ? div * TAX2026.divAliq : 0;
+      return {nome: x.eu ? (x.nome || 'Você') : (x.nome || 'Sócio'), eu: !!x.eu, pct, pl, inss, ir, div, ret, leva: pl - inss - ir + div - ret};
+    });
+    const total = empresa + ss.reduce((s, x) => s + x.inss + x.ir + x.ret, 0);
+    const label = kind === 'presumido' ? 'Lucro Presumido' : (kind === 'hibrido' ? 'Simples híbrido' : 'Simples Nacional');
+    return {kind, label, anexo, fatorR, aliquota: safeDiv(empresa, fat), nominal: al.nominal, faixa: al.faixa,
+      acimaLimite: kind !== 'presumido' && al.acima, das: empresa, empresa, linhas, contab, pool, somaPl,
+      socios: ss, total, pct: safeDiv(total, fat), sobra: ss.reduce((s, x) => s + x.leva, 0),
+      plMinFatorR: kind === 'presumido' ? 0 : Math.max(0, .28 * fat - folha)};
+  }
+  const opcoes = {simples: montaPJ('simples'), hibrido: montaPJ('hibrido'), presumido: montaPJ('presumido')};
+  const pj = opcoes[g.pjRegime] || opcoes.simples;
   const somaPct = socios.reduce((s, x) => s + parseBR(x.pct), 0);
-  return {g, fat, despesas, folha, auto, cpf, pj, somaPct, reservaSonhos, sociedade: socios.length > 1};
+  return {g, fat, despesas, folha, auto, cpf, pj, opcoes, ano, red, cbsAliq, somaPct, reservaSonhos, sociedade: socios.length > 1};
 }
 function ehSociedade(state){
   if (state && state._empresa) return false;
@@ -2185,6 +2231,19 @@ function renderStepRegime(panel){
   const cmp = el('div', {class:'cat-group'});
   cmp.appendChild(el('div', {class:'cat-title'}, [emp ? 'Números da empresa' : 'Quanto vai de imposto: CPF x PJ']));
   cmp.appendChild(el('p', {class:'help'}, ['O app já puxa os números das outras etapas. Se ainda não preencheu, coloque um valor aproximado aqui ou volte depois.']));
+  cmp.appendChild(el('div', {class:'callout reg-reforma'}, [
+    el('b', {}, ['📢 Reforma tributária 2027: ']),
+    'a CBS substitui o PIS e a Cofins a partir de janeiro. ',
+    el('b', {}, ['Quem está no Simples Nacional normal não muda nada no DAS']), ' — o preço continua o mesmo. ',
+    'Muda pra quem está no Lucro Presumido ou escolheu o Simples híbrido. Serviços de saúde podem ter 60% de desconto na CBS, ',
+    el('b', {}, ['mas não é automático']), ': depende do código do serviço. Confirme com o seu contador.']));
+  const anoRow = el('div', {class:'field-row'});
+  anoRow.appendChild(el('label', {}, ['Ano das regras', el('div', {class:'help'}, ['Pra precificar o ano que vem, use 2027.'])]));
+  const anoSel = el('select', {class:'inp text-left'});
+  [2026, 2027].forEach(a => { const o = el('option', {value:String(a)}, [String(a)]); if (String(a) === String(g.ano)) o.selected = true; anoSel.appendChild(o); });
+  anoSel.addEventListener('change', () => { g.ano = parseInt(anoSel.value, 10); persist(); rerender(); });
+  anoRow.appendChild(anoSel);
+  cmp.appendChild(anoRow);
   const autoRow = (label, help, key, autoKey) => {
     const r = el('div', {class:'field-row'});
     const lab = el('label', {}, [label, el('div', {class:'help'}, [help]), el('div', {class:'help', id:'reg-auto-' + key}, [''])]);
@@ -2208,18 +2267,36 @@ function renderStepRegime(panel){
   sel.addEventListener('change', () => { g.anexo = sel.value; persist(); refresh(); });
   anexoRow.appendChild(sel);
   cmp.appendChild(anexoRow);
-  const pr = (label, help, key) => {
+  // regime da empresa
+  const regRow = el('div', {class:'field-row'});
+  regRow.appendChild(el('label', {}, [emp ? 'Regime da empresa' : 'Se for PJ, qual regime', el('div', {class:'help'}, [(PJ_REGIMES.find(x => x.key === g.pjRegime) || PJ_REGIMES[0]).help])]));
+  const regSel = el('select', {class:'inp text-left'});
+  PJ_REGIMES.forEach(x => { const o = el('option', {value:x.key}, [x.label]); if (x.key === g.pjRegime) o.selected = true; regSel.appendChild(o); });
+  regSel.addEventListener('change', () => { g.pjRegime = regSel.value; persist(); rerender(); });
+  regRow.appendChild(regSel);
+  cmp.appendChild(regRow);
+  const pr = (label, help, key, kind) => {
     const r = el('div', {class:'field-row'});
     r.appendChild(el('label', {}, [label, el('div', {class:'help'}, [help])]));
-    r.appendChild(numberInput({value:g[key]||0, kind:'brl', onInput:(n)=>{ g[key] = n; persist(); refresh(); }}));
+    r.appendChild(numberInput({value:g[key]||0, kind: kind || 'brl', onInput:(n)=>{ g[key] = n; persist(); refresh(); }}));
     cmp.appendChild(r);
   };
+  if (parseInt(g.ano, 10) >= 2027){
+    pr('Alíquota da CBS em 2027', 'A Receita anunciou 11,3% só para 2027. O Senado pode mudar até 15/12 — se mudar, troque aqui.', 'cbsAliq', 'pct');
+    const sChk = el('input', {type:'checkbox', id:'reg-saude60'});
+    sChk.checked = !!g.saude60;
+    sChk.addEventListener('change', () => { g.saude60 = sChk.checked; persist(); refresh(); });
+    cmp.appendChild(el('label', {for:'reg-saude60', class:'rendas-toggle', style:'margin:6px 0 10px;'}, [sChk,
+      el('span', {}, [el('b', {}, ['Meu serviço tem o desconto de 60% da saúde na CBS']), el('div', {class:'help'}, ['Vale pros serviços de saúde que estão na lista da lei (pelo código do serviço). Na dúvida, deixe desmarcado e pergunte ao contador.'])])]));
+  }
+  pr('ISS da empresa (Lucro Presumido)', 'Depende da cidade: de 2% a 5% do faturamento. Só entra na conta do Lucro Presumido.', 'issPJ', 'pct');
   if (!emp) pr('ISS de autônomo (CPF) por mês', 'Taxa fixa da prefeitura pra autônomos (valor anual ÷ 12). Varia de cidade pra cidade; na dúvida, deixe 0.', 'issCPF');
   pr('Custo a mais de contador no PJ por mês', 'Se o contador do CNPJ ainda não está em "Meu Negócio". Senão, deixe 0.', 'contabPJ');
   cmp.appendChild(el('div', {id:'reg-res'}));
   body.appendChild(cmp);
   body.appendChild(el('ul', {class:'note-list', style:'margin-top:16px;'}, [
-    el('li', {}, ['Valores de 2026: tabela do IR com a redução até R$ 7.350 (Lei 15.270/2025), INSS de autônomo de 20% e do sócio de 11% (teto de R$ 8.475,55), e as tabelas do Simples Nacional.']),
+    el('li', {}, ['Tabela do IR com a redução até R$ 7.350 (Lei 15.270/2025), INSS de autônomo de 20% e do sócio de 11% (teto de R$ 8.475,55) e tabelas do Simples Nacional. Salário mínimo e teto do INSS de 2027 serão atualizados quando forem publicados, em janeiro.']),
+    el('li', {}, ['Lucro Presumido: IRPJ e CSLL sobre 32% do faturamento, ISS da cidade, PIS/Cofins de 3,65% (2026) ou CBS (2027) e 20% de INSS da empresa sobre o pró-labore. Em 2027 a CBS pode gerar créditos nas compras, o que pode baixar um pouco esse valor.']),
     el('li', {}, ['No CPF, as despesas do consultório entram como livro-caixa. No PJ, o INSS da empresa já vem dentro do DAS (Anexos III e V).']),
     el('li', {}, ['Lucro distribuído acima de R$ 50 mil por mês pra um mesmo sócio tem retenção de 10% de IR desde 2026. Para empresas do Simples isso ainda está sendo discutido na Justiça.']),
     el('li', {}, ['É uma estimativa pra ajudar na decisão — confirme sempre com o seu contador antes de abrir ou mudar de regime.']),
@@ -2257,44 +2334,59 @@ function renderStepRegime(panel){
     if (R.fat <= 0){ box.innerHTML = '<div class="callout">Coloque o faturamento por mês pra ver a comparação.</div>'; return; }
     const pj = R.pj, cpf = R.cpf;
     const anexoTxt = 'Anexo ' + pj.anexo + (g.anexo === 'fatorR' ? ' (Fator R de ' + fmtNum(pj.fatorR * 100, 1) + '%)' : '');
+    const soma = (o, k) => o.socios.reduce((s, x) => s + x[k], 0);
+    const cols = ['simples', 'presumido'];
+    if (g.pjRegime === 'hibrido') cols.splice(1, 0, 'hibrido');
+    const nome = {simples:'Simples', hibrido:'Híbrido', presumido:'Presumido'};
+    const linhaN = (lbl, vals, cls) => '<div class="reg-cl' + (cls ? ' ' + cls : '') + '"><span>' + lbl + '</span>' + vals.map(v => '<b class="mono">' + v + '</b>').join('') + '</div>';
     let h = '';
-    if (!R.sociedade && !emp){
-      h += '<div class="reg-cmp">';
-      h += '<div class="reg-cl reg-ch"><span></span><b>CPF</b><b>PJ</b></div>';
-      h += linha('INSS', fmtBRL(cpf.inss), fmtBRL(pj.socios.reduce((s, x) => s + x.inss, 0)));
-      h += linha('Imposto de renda', fmtBRL(cpf.ir), fmtBRL(pj.socios.reduce((s, x) => s + x.ir, 0)));
-      h += linha('ISS', fmtBRL(cpf.iss), 'no DAS');
-      h += linha('Simples (DAS) — ' + anexoTxt, '—', fmtBRL(pj.das));
-      if (pj.socios.some(x => x.ret > 0)) h += linha('Retenção sobre lucro (> R$ 50 mil)', '—', fmtBRL(pj.socios.reduce((s, x) => s + x.ret, 0)));
-      if (pj.contab > 0) h += linha('Contador a mais', '—', fmtBRL(pj.contab));
-      h += linha('Total de impostos', fmtBRL(cpf.total), fmtBRL(pj.total + pj.contab), 'reg-tot');
-      h += linha('% do faturamento', fmtNum(cpf.pct * 100, 1) + '%', fmtNum(safeDiv(pj.total + pj.contab, R.fat) * 100, 1) + '%');
-      h += linha('Sobra pra você no mês', fmtBRL(cpf.sobra), fmtBRL(pj.sobra), 'reg-tot');
-      h += '</div>';
-      const dif = pj.sobra - cpf.sobra;
-      const melhor = dif > 0 ? 'pj' : 'cpf';
-      h += '<div class="resumo-hero ' + (melhor === 'pj' ? 'ok' : 'ok') + ' reg-verd"><div class="lbl">' + (Math.abs(dif) < 50 ? 'Dá praticamente na mesma' : (melhor === 'pj' ? '🏢 Como PJ sobra mais' : '👤 Como CPF sobra mais')) + '</div>'
-        + (Math.abs(dif) < 50 ? '' : '<div class="val">+' + fmtBRL(Math.abs(dif)) + '<span style="font-size:14px;font-weight:600;"> por mês</span></div><div class="lbl">' + fmtBRL(Math.abs(dif) * 12) + ' por ano.</div>') + '</div>';
-    } else {
+    const nCols = (!R.sociedade && !emp ? 1 : 0) + cols.length;
+    if (nCols > 2) h += '<div class="help reg-swipe">↔ arraste a tabela pro lado pra ver todas as opções</div>';
+    h += '<div class="reg-cmp reg-n' + nCols + '">';
+    const head = [];
+    if (!R.sociedade && !emp) head.push('CPF' + (g.tipo === 'cpf' ? ' ✓' : ''));
+    cols.forEach(k => head.push(nome[k] + (g.tipo === 'pj' && g.pjRegime === k ? ' ✓' : '')));
+    h += linhaN('', head, 'reg-ch');
+    const v = (fnCpf, fnPj) => { const out = []; if (!R.sociedade && !emp) out.push(fnCpf); cols.forEach(k => out.push(fnPj(R.opcoes[k]))); return out; };
+    h += linhaN('Imposto da empresa', v('—', o => fmtBRL(o.empresa)));
+    h += linhaN('INSS (você' + (R.sociedade || emp ? ' e sócios' : '') + ')', v(fmtBRL(cpf.inss), o => fmtBRL(soma(o, 'inss'))));
+    h += linhaN('Imposto de renda', v(fmtBRL(cpf.ir), o => fmtBRL(soma(o, 'ir'))));
+    if (!R.sociedade && !emp && cpf.iss > 0) h += linhaN('ISS de autônomo', v(fmtBRL(cpf.iss), o => '—'));
+    if (cols.some(k => soma(R.opcoes[k], 'ret') > 0)) h += linhaN('Retenção sobre lucro (> R$ 50 mil)', v('—', o => fmtBRL(soma(o, 'ret'))));
+    if (pj.contab > 0) h += linhaN('Contador a mais', v('—', o => fmtBRL(o.contab)));
+    h += linhaN('Total de impostos', v(fmtBRL(cpf.total), o => fmtBRL(o.total + o.contab)), 'reg-tot');
+    h += linhaN('% do faturamento', v(fmtNum(cpf.pct * 100, 1) + '%', o => fmtNum(safeDiv(o.total + o.contab, R.fat) * 100, 1) + '%'));
+    h += linhaN(R.sociedade || emp ? 'Sobra pros sócios no mês' : 'Sobra pra você no mês', v(fmtBRL(cpf.sobra), o => fmtBRL(o.sobra)), 'reg-tot');
+    h += '</div>';
+    // detalhe do imposto da empresa no regime escolhido
+    h += '<p class="help" style="margin-top:0;"><b>' + pj.label + (pj.kind === 'presumido' ? '' : ' — ' + anexoTxt) + ':</b> ' + pj.linhas.map(l => l[0] + ' ' + fmtBRL(l[1])).join(' · ') + '.</p>';
+    // veredito
+    const cand = [];
+    if (!R.sociedade && !emp) cand.push({k:'cpf', nome:'👤 como CPF', sobra:cpf.sobra});
+    cols.forEach(k => cand.push({k, nome:'🏢 no ' + R.opcoes[k].label, sobra:R.opcoes[k].sobra}));
+    cand.sort((a, b) => b.sobra - a.sobra);
+    const dif = cand[0].sobra - cand[1].sobra;
+    h += '<div class="resumo-hero ok reg-verd"><div class="lbl">' + (dif < 50 ? 'As opções dão praticamente na mesma' : 'Sobra mais ' + cand[0].nome) + '</div>'
+      + (dif < 50 ? '' : '<div class="val">+' + fmtBRL(dif) + '<span style="font-size:14px;font-weight:600;"> por mês</span></div><div class="lbl">' + fmtBRL(dif * 12) + ' por ano a mais que ' + cand[1].nome.replace(/^\S+ /, '') + '.</div>') + '</div>';
+    if (R.sociedade || emp){
       h += '<div class="reg-cmp reg-cmp-soc">';
-      h += '<div class="reg-cl reg-ch"><span>Sócio</span><b>Pró-labore</b><b>INSS + IR</b><b>Lucro</b><b>Leva no mês</b></div>';
+      h += '<div class="reg-cl reg-ch"><span>Sócio (' + pj.label + ')</span><b>Pró-labore</b><b>INSS + IR</b><b>Lucro</b><b>Leva no mês</b></div>';
       pj.socios.forEach(x => {
         h += '<div class="reg-cl"><span>' + escapeHtml(x.nome) + ' (' + fmtNum(x.pct * 100, 0) + '%)</span><b class="mono">' + fmtBRL(x.pl) + '</b><b class="mono">' + fmtBRL(x.inss + x.ir) + '</b><b class="mono">' + fmtBRL(x.div - x.ret) + '</b><b class="mono">' + fmtBRL(x.leva) + '</b></div>';
       });
       h += '</div>';
-      h += '<div class="reg-cmp">' + linha('Simples (DAS) — ' + anexoTxt, fmtBRL(pj.das)) + linha('Total de impostos (empresa + sócios)', fmtBRL(pj.total), null, 'reg-tot') + linha('% do faturamento', fmtNum(pj.pct * 100, 1) + '%') + '</div>';
-      if (pj.socios.length > 1) h += '<p class="help">Em sociedade a comparação com CPF não se aplica: cada sócio atendendo no próprio CPF seria outro negócio.</p>';
       if (R.reservaSonhos > 0) h += '<p class="help">O lucro dividido já desconta ' + fmtBRL(R.reservaSonhos) + ' por mês guardados pros sonhos da empresa.</p>';
     }
+    if (g.pjRegime === 'hibrido' && R.ano >= 2027) h += '<div class="svc-diff falta">No Simples híbrido você paga a CBS por fora do DAS. Pra clínica que atende <b>paciente pessoa física</b> isso quase sempre sai mais caro — o híbrido só costuma compensar pra quem vende pra outras empresas (que aproveitam o crédito).</div>';
     if (pj.pool < 0) h += '<div class="svc-diff falta">Com esse faturamento, depois das despesas, do imposto e dos pró-labores, <b>falta ' + fmtBRL(-pj.pool) + '</b> — não sobra lucro pra dividir. Reveja os pró-labores ou o faturamento.</div>';
     if (pj.acimaLimite) h += '<div class="svc-diff falta">Esse faturamento passa de R$ 4,8 milhões por ano — acima do limite do Simples Nacional.</div>';
-    if (g.anexo === 'fatorR' && pj.anexo === 'V'){
+    if (pj.kind !== 'presumido' && g.anexo === 'fatorR' && pj.anexo === 'V'){
       h += '<div class="svc-diff falta"><b>Você está no Anexo V</b> (imposto começa em 15,5%). Com pró-labore + folha de pelo menos 28% do faturamento você vai pro Anexo III (começa em 6%). '
         + 'Pró-labore total mínimo: <b>' + fmtBRL(Math.max(pj.plMinFatorR, TAX2026.salMin)) + '</b> por mês. <button type="button" class="btn btn-secondary btn-sm" id="reg-fatorr">Ajustar pró-labore</button></div>';
     }
     const usar = g.tipo === 'cpf' ? cpf.pct : (g.tipo === 'pj' ? safeDiv(pj.total + pj.contab, R.fat) : null);
     if (usar != null){
-      h += '<div class="reg-usar"><span>Imposto do ' + (g.tipo === 'cpf' ? 'CPF' : 'PJ') + ': <b>' + fmtNum(usar * 100, 1) + '%</b> do faturamento.</span> <button type="button" class="btn btn-primary btn-sm" id="reg-usar">Usar ' + fmtNum(usar * 100, 1) + '% nos meus preços</button><span class="help" id="reg-usar-ok" style="margin:0;"></span></div>';
+      h += '<div class="reg-usar"><span>Imposto do ' + (g.tipo === 'cpf' ? 'CPF' : pj.label) + ' (' + R.ano + '): <b>' + fmtNum(usar * 100, 1) + '%</b> do faturamento.</span> <button type="button" class="btn btn-primary btn-sm" id="reg-usar">Usar ' + fmtNum(usar * 100, 1) + '% nos meus preços</button><span class="help" id="reg-usar-ok" style="margin:0;"></span></div>';
     }
     box.innerHTML = h;
     const bf = $('reg-fatorr');
@@ -4400,7 +4492,7 @@ function renderStepResumoEmp(panel){
   grid.appendChild(statTile(null, '📥 Faturamento projetado', fmtBRL(r.receita)));
   grid.appendChild(statTile(null, '🏢 Custos fixos da empresa', fmtBRL(r.custoFixoNegocio)));
   grid.appendChild(statTile(null, '⏱ Horas atendidas / disponíveis', fmtNum(r.horasAtendidas, 0) + ' / ' + fmtNum(r.horasDisponiveis, 0) + ' h'));
-  grid.appendChild(statTile(null, '🧾 Imposto (Simples, Anexo ' + R.pj.anexo + ')', fmtNum(R.pj.aliquota * 100, 1) + '%'));
+  grid.appendChild(statTile(null, '🧾 Imposto da empresa (' + (R.pj.kind === 'presumido' ? R.pj.label : R.pj.label + ', Anexo ' + R.pj.anexo) + ')', fmtNum(R.pj.aliquota * 100, 1) + '%'));
   grid.appendChild(statTile(null, '🎯 Sonhos da empresa (por mês)', fmtBRL(sonhos)));
   grid.appendChild(statTile(null, '🏆 Lucro da empresa (mês)', fmtBRL(r.liquido), 'hi'));
   body.appendChild(grid);
@@ -4432,7 +4524,7 @@ function resumoRegime(model, st, r){
   const R = calcRegime(model, st);
   const pct = g.tipo === 'cpf' ? R.cpf.pct : safeDiv(R.pj.total + R.pj.contab, R.fat);
   box.appendChild(el('div', {}, [el('b', {}, [g.tipo === 'cpf' ? '👤 Pessoa física (CPF)' : (ehSociedade(st) ? '🏢 PJ em sociedade (' + g.socios.length + ' sócios)' : '🏢 Empresa (PJ)')]),
-    R.fat > 0 ? ' · imposto estimado de ' + fmtNum(pct * 100, 1) + '% do faturamento' + (g.tipo === 'pj' ? ' (Anexo ' + R.pj.anexo + ')' : '') : '']));
+    R.fat > 0 ? ' · imposto estimado de ' + fmtNum(pct * 100, 1) + '% do faturamento' + (g.tipo === 'pj' ? ' (' + R.pj.label + (R.pj.kind === 'presumido' ? '' : ', Anexo ' + R.pj.anexo) + ', ' + R.ano + ')' : '') : '']));
   if (ehSociedade(st)){
     const lista = el('div', {class:'reg-cmp reg-cmp-soc'});
     lista.appendChild(el('div', {class:'reg-cl reg-ch'}, [el('span', {}, ['Sócio']), el('b', {}, ['Pró-labore']), el('b', {}, ['Lucro']), el('b', {}, ['Leva no mês']), el('b', {}, ['Meta'])]));
